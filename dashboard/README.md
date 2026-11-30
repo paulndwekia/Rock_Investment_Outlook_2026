@@ -34,7 +34,7 @@ Open http://localhost:3000.
 
 ## Data connection
 
-Set `DATA_API_URL` and `DATA_API_TOKEN` as server-side Vercel environment variables to use the read-only FastAPI service in `../ingestion_service`. The browser never connects directly to PostgreSQL. When the authorised service is unavailable or not configured, the dashboard falls back to public PDMO JSON datasets, preserving the original reporting period, units and source links. If a source is unavailable, it is labelled unavailable rather than replaced with fabricated figures.
+Set `DATA_API_URL` and `DATA_API_TOKEN` as server-side Vercel environment variables to use the read-only FastAPI service in `../ingestion_service`. The browser never connects directly to PostgreSQL. When the authorised service is unavailable or not configured, the dashboard falls back to public PDMO JSON datasets, preserving the original reporting period, units and source links. If a source is unavailable, it is labelled unavailable rather than replaced with fabricated figures. Transient network/timeouts and retryable server responses receive one bounded retry; the Data & Sources panel reports each PDMO feed separately, including partial availability and the latest verified observation date.
 
 ## Deploy to Vercel
 
