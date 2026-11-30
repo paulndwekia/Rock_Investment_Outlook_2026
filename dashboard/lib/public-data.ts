@@ -171,17 +171,66 @@ export function normalisePDMODataset(config: SourceConfig, payload: PDMOPayload)
   return normaliseSource(config, payload);
 }
 
-export async function fetchPDMOPublicData() {
-  const sourceResults = await Promise.allSettled(SOURCES.map(async (config) => {
-    const response = await fetch(config.url, {
-      headers: { "Accept": "application/json" },
-      next: { revalidate: 3600 },
-      signal: AbortSignal.timeout(10000)
-    });
-    if (!response.ok) throw new Error(`${config.dataset}: PDMO returned HTTP ${response.status}.`);
-    return normaliseSource(config, await response.json() as PDMOPayload);
-  }));
+const SOURCE_REQUEST_TIMEOUT_MS = 4000;
+const SOURCE_RETRY_COUNT = 1;
+const SOURCE_RETRY_DELAY_MS = 250;
 
+function waitForRetry() {
+  return new Promise((resolve) => setTimeout(resolve, SOURCE_RETRY_DELAY_MS));
+}
+
+async function fetchPDMOSource(config: SourceConfig) {
+  let failureReason = "connection error";
+
+  for (let attempt = 0; attempt <= SOURCE_RETRY_COUNT; attempt += 1) {
+    let response: Response;
+    try {
+      response = await fetch(config.url, {
+        headers: { "Accept": "application/json" },
+        next: { revalidate: 3600 },
+        signal: AbortSignal.timeout(SOURCE_REQUEST_TIMEOUT_MS)
+      });
+    } catch (error) {
+      const errorName = error && typeof error === "object" && "name" in error
+        ? String(error.name)
+        : "";
+      failureReason = errorName === "TimeoutError" ? "request timed out" : "connection error";
+      if (attempt < SOURCE_RETRY_COUNT) {
+        await waitForRetry();
+        continue;
+      }
+      throw new Error(config.dataset + ": " + failureReason + " after one retry.");
+    }
+
+    if (!response.ok) {
+      failureReason = "HTTP " + response.status;
+      const retryable = response.status === 408
+        || response.status === 425
+        || response.status === 429
+        || response.status >= 500;
+      if (retryable && attempt < SOURCE_RETRY_COUNT) {
+        await waitForRetry();
+        continue;
+      }
+      throw new Error(config.dataset + ": " + failureReason + ".");
+    }
+
+    let payload: PDMOPayload;
+    try {
+      payload = await response.json() as PDMOPayload;
+    } catch {
+      throw new Error(config.dataset + ": official response was not valid JSON.");
+    }
+
+    // Schema/data validation failures are not retried as network failures.
+    return normaliseSource(config, payload);
+  }
+
+  throw new Error(config.dataset + ": " + failureReason + " after one retry.");
+}
+
+export async function fetchPDMOPublicData() {
+  const sourceResults = await Promise.allSettled(SOURCES.map(fetchPDMOSource));
   const successful = sourceResults.flatMap((result) =>
     result.status === "fulfilled" ? [result.value] : []
   );
@@ -190,6 +239,32 @@ export async function fetchPDMOPublicData() {
     if (failure?.status === "rejected") throw failure.reason;
     throw new Error("No PDMO public datasets were available.");
   }
+
+  const source_health = SOURCES.map((config, index) => {
+    const result = sourceResults[index];
+    if (result.status === "fulfilled") {
+      return {
+        dataset: config.dataset,
+        status: "available" as const,
+        observations: result.value.summary.observations,
+        last_observed_at: result.value.summary.last_observed_at,
+        source_updated_at: result.value.updatedAt,
+        source_url: config.url,
+        source_page: config.page
+      };
+    }
+
+    const reason = result.reason instanceof Error
+      ? result.reason.message.replace(config.dataset + ": ", "")
+      : "Source unavailable after one retry.";
+    return {
+      dataset: config.dataset,
+      status: "unavailable" as const,
+      source_url: config.url,
+      source_page: config.page,
+      message: reason
+    };
+  });
 
   const observations = successful.flatMap((source) => source.observations)
     .sort((a, b) => a.observed_at.localeCompare(b.observed_at));
@@ -204,11 +279,15 @@ export async function fetchPDMOPublicData() {
     .filter((value): value is string => value !== null)
     .sort();
   const latestUpdate = updateTimes.length ? updateTimes[updateTimes.length - 1] : null;
-  const failedCount = sourceResults.length - successful.length;
+  const failedSources = source_health.filter((source) => source.status === "unavailable");
+  const failedCount = failedSources.length;
+  const failedNames = failedSources.map((source) => source.dataset.replace("PDMO ", ""));
 
   const message = [
-    `Official National Treasury datasets available: ${datasets.map((item) => item.dataset.replace("PDMO ", "")).join("; ")}.`,
-    failedCount ? `${failedCount} public dataset(s) were temporarily unavailable; available sources remain usable.` : "",
+    "Official National Treasury datasets available: " + datasets.map((item) => item.dataset.replace("PDMO ", "")).join("; ") + ".",
+    failedCount
+      ? failedCount + " public dataset(s) were temporarily unavailable after one retry: " + failedNames.join("; ") + "."
+      : "",
     "Debt stocks, debt service and annual macroeconomic indicators have different definitions and reporting periods. This public feed does not provide NSE share prices or secondary-market bond yields."
   ].filter(Boolean).join(" ");
 
@@ -224,6 +303,7 @@ export async function fetchPDMOPublicData() {
       available_series,
       market_series: preferred.length ? preferred : observations.slice(-120),
       source_updated_at: latestUpdate,
+      source_health,
       message
     } satisfies OverviewResponse,
     observations,
