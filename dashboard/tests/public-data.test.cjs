@@ -173,6 +173,16 @@ test("non-retryable PDMO client errors are not retried", async () => {
     const key = String(url);
     attempts.set(key, (attempts.get(key) ?? 0) + 1);
     if (key === domesticSource.url) return { ok: false, status: 404 };
+    if (key === "https://pdmo.treasury.go.ke/data/external_creditors.json") {
+      return {
+        ok: true,
+        json: async () => ({
+          unit: "KES Bn",
+          columns: ["Aug-26"],
+          rows: [{ label: "External debt", values: [50] }]
+        })
+      };
+    }
     return { ok: false, status: 503 };
   };
 
