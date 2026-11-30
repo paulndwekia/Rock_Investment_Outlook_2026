@@ -293,7 +293,7 @@ export async function fetchPDMOPublicData() {
 
   return {
     overview: {
-      status: "ok" as const,
+      status: failedCount > 0 ? "partial" as const : "ok" as const,
       provider: "PDMO" as const,
       generated_at: new Date().toISOString(),
       latest_observation: latest,
