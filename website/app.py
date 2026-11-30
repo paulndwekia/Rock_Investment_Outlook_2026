@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import sqlite3
+import sys
 
 import numpy as np
 import pandas as pd
@@ -15,6 +16,18 @@ import streamlit as st
 # ============================================================
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from research_models import (
+    calculate_correlation,
+    calculate_market_regime,
+    classify_market_regime,
+    calculate_return_risk_statistics,
+    calculate_tbill_spread,
+    calculate_yield_curve_slope,
+    calculate_index_performance,
+    prepare_equity_panel,
+)
 
 DB = (
     ROOT
@@ -186,58 +199,11 @@ def load_nse():
 
     conn.close()
 
-    df["Date"] = pd.to_datetime(
-        df["Date"],
-        errors="coerce"
+    df = prepare_equity_panel(
+        df.rename(columns={"Foreign_Flow": "Net_Foreign_Flow"})
     )
-
-    for c in [
-        "Price",
-        "Volume",
-        "Foreign_Flow",
-        "Change_Pct"
-    ]:
-        df[c] = numeric(df[c])
-
-    df = df[
-        df["Date"].notna()
-    ].copy()
-
-    df = df.sort_values(
-        ["Security", "Date"]
-    )
-
-    # Return is valid only when both current and
-    # previous prices are positive.
-    previous = (
-        df.groupby("Security")["Price"]
-        .shift(1)
-    )
-
-    df["Return"] = np.nan
-
-    valid = (
-        (previous > 0)
-        &
-        (df["Price"] >= 0)
-    )
-
-    df.loc[valid, "Return"] = (
-        df.loc[valid, "Price"]
-        /
-        previous.loc[valid]
-        - 1
-    )
-
-    # Research-quality flag.
-    # Extreme observations are retained in the raw data,
-    # but not allowed to distort risk statistics.
-    df["Risk_Return"] = df["Return"].where(
-        df["Return"].between(
-            -2.0,
-            2.0
-        )
-    )
+    df["Foreign_Flow"] = df["Net_Foreign_Flow"]
+    df["Return"] = df["Daily_Return"]
 
     return df
 
@@ -383,6 +349,7 @@ page = st.sidebar.radio(
         "Macro Radar",
         "Cross-Market Research",
         "12-Month Outlook",
+        "Model Validation",
         "Data Governance"
     ]
 )
@@ -549,68 +516,33 @@ elif page == "Market Regime":
         "Market Regime"
     )
 
-    monthly = (
-        nse.assign(
-            Month=nse["Date"]
-            .dt.to_period("M")
-            .astype(str)
-        )
-        .groupby("Month")
-        .agg(
-            Mean_Security_Return=(
-                "Return",
-                "mean"
-            ),
-            Trading_Volume=(
-                "Volume",
-                "sum"
-            ),
-            Foreign_Flow=(
-                "Foreign_Flow",
-                "sum"
-            ),
-            Securities=(
-                "Security",
-                "nunique"
+    regime = calculate_market_regime(nse, months_required=12)
+    regime_signal = classify_market_regime(regime)
+    monthly = regime["monthly"].copy()
+
+    if not monthly.empty:
+        monthly["Month"] = monthly["Month"].astype(str)
+        activity = (
+            nse.assign(Month=nse["Date"].dt.to_period("M").astype(str))
+            .groupby("Month")
+            .agg(
+                Trading_Volume=("Volume", "sum"),
+                Foreign_Flow=("Foreign_Flow", "sum"),
+                Securities=("Security", "nunique"),
             )
+            .reset_index()
         )
-        .reset_index()
-    )
-
-    monthly["Date"] = pd.to_datetime(
-        monthly["Month"],
-        errors="coerce"
-    )
-
-    monthly = monthly.sort_values(
-        "Date"
-    )
+        monthly = monthly.merge(activity, on="Month", how="left")
+        monthly["Mean_Security_Return"] = monthly["Market_Return"]
+        monthly["Date"] = pd.to_datetime(monthly["Month"], errors="coerce")
+        monthly = monthly.sort_values("Date")
 
     recent = monthly.tail(12)
+    observed_return = regime.get("historical_return_12m", np.nan)
+    volatility = regime.get("annualised_monthly_volatility", np.nan)
+    positive_months = regime.get("positive_month_share", np.nan)
 
-    returns = recent[
-        "Mean_Security_Return"
-    ].dropna()
-
-    observed_return = (
-        (1 + returns)
-        .prod()
-        - 1
-    )
-
-    volatility = (
-        returns.std() * np.sqrt(12)
-        if len(returns) > 1
-        else np.nan
-    )
-
-    positive_months = (
-        (returns > 0).mean()
-        if len(returns)
-        else np.nan
-    )
-
-    c1, c2, c3 = st.columns(3)
+    c1, c2, c3, c4 = st.columns(4)
 
     c1.metric(
         "Recent 12-Month Compounded Mean-Security Return",
@@ -630,10 +562,21 @@ elif page == "Market Regime":
             else "N/A"
         )
     )
+    
+    c4.metric(
+        "Observed Trend Signal",
+        regime_signal["signal"].replace("_", " ").title()
+    )
 
     st.info(
-        "This is an equal-weighted cross-sectional security-return "
-        "measure, not an official NSE index."
+        "This is an equal-weighted cross-sectional security-return proxy, not an official NSE index. "
+        "The observed trend signal is rule-based, not a forecast or probability estimate. "
+        f"Available monthly observations in the latest window: {regime.get('months_available', 0)}. "
+        + (
+            regime_signal["reason"]
+            if regime_signal["status"] == "ok"
+            else "The trend signal is unavailable until 12 consecutive months are present."
+        )
     )
 
     left, right = st.columns(2)
@@ -899,100 +842,59 @@ elif page == "Equity Lab":
                     g["Analytical_Anomaly"].sum()
                 )
 
-                # ------------------------------------------------
-                # Build the analytical series.
-                # Raw observations remain untouched.
-                # ------------------------------------------------
-
-                analytical = g[
-                    ~g["Analytical_Anomaly"]
-                ].copy()
-
-                analytical = (
-                    analytical
-                    .sort_values("Date")
-                    .reset_index(drop=True)
+                # Calculate returns on the original dated sequence BEFORE
+                # removing anomaly rows. This prevents accidental returns
+                # between observations on opposite sides of a removed spike.
+                g = g.sort_values("Date").copy()
+                g["Return"] = g["Price"].pct_change(fill_method=None)
+                previous_anomaly = (
+                    g["Analytical_Anomaly"]
+                    .shift(1)
+                    .astype("boolean")
+                    .fillna(False)
+                    .astype(bool)
                 )
-
-                analytical["Return"] = (
-                    analytical["Price"]
-                    /
-                    analytical["Price"].shift(1)
-                    - 1
+                g["Risk_Return"] = g["Return"].where(
+                    g["Return"].between(-2.0, 2.0)
                 )
-
-                # Remove the first undefined return.
-                analytical.loc[
-                    ~np.isfinite(
-                        analytical["Return"]
-                    ),
-                    "Return"
+                g.loc[
+                    g["Analytical_Anomaly"] | previous_anomaly,
+                    "Risk_Return"
                 ] = np.nan
 
-                # Research-quality risk filter.
-                analytical["Risk_Return"] = (
-                    analytical["Return"]
-                    .where(
-                        analytical["Return"].between(
-                            -2.0,
-                            2.0
-                        )
-                    )
+                # Keep source dates intact for charts. Returns on either side
+                # of an excluded anomaly remain missing rather than bridged.
+                analytical = (
+                    g.loc[~g["Analytical_Anomaly"]]
+                    .sort_values("Date")
+                    .copy()
                 )
+                valid_returns = analytical["Risk_Return"].dropna()
 
-                valid_returns = (
-                    analytical["Risk_Return"]
-                    .dropna()
-                )
-
-                # ------------------------------------------------
-                # Historical return
-                # ------------------------------------------------
-
+                # A full-path price return is withheld if the series contains
+                # an unresolved price anomaly.
                 total_return = np.nan
+                if len(g) >= 2 and anomaly_count == 0:
+                    first_price = float(g["Price"].iloc[0])
+                    last_price = float(g["Price"].iloc[-1])
+                    if first_price > 0 and last_price > 0:
+                        total_return = last_price / first_price - 1.0
 
-                if len(analytical) >= 2:
-
-                    total_return = (
-                        analytical["Price"].iloc[-1]
-                        /
-                        analytical["Price"].iloc[0]
-                        - 1
-                    )
-
-                # ------------------------------------------------
-                # Annualised volatility
-                # ------------------------------------------------
-
-                volatility = np.nan
-
-                if len(valid_returns) > 1:
-
-                    volatility = (
-                        valid_returns.std()
-                        *
-                        np.sqrt(252)
-                    )
-
-                # ------------------------------------------------
-                # Maximum drawdown from analytical price path
-                # ------------------------------------------------
-
-                running_max = (
-                    analytical["Price"]
-                    .cummax()
+                # Volatility and drawdown use the same gap-aware risk series
+                # as the Risk Lab and quantitative batch engine.
+                equity_risk = calculate_return_risk_statistics(
+                    g["Risk_Return"],
+                    min_risk_observations=30,
+                    annualisation_days=252,
                 )
-
-                drawdown = (
-                    analytical["Price"]
-                    /
-                    running_max
-                    - 1
+                volatility = (
+                    equity_risk["annualised_volatility"]
+                    if equity_risk["status"] == "ok"
+                    else np.nan
                 )
-
                 max_drawdown = (
-                    drawdown.min()
-                    if len(drawdown)
+                    equity_risk["maximum_drawdown"]
+                    if equity_risk["status"] == "ok"
                     else np.nan
                 )
 
@@ -1030,8 +932,14 @@ elif page == "Equity Lab":
                     f"Equity Lab uses the repaired NSE analytical "
                     f"series. {anomaly_count:,} isolated price "
                     f"spikes were excluded from analytical charts "
-                    f"and statistics only. Raw Rock observations "
-                    f"were not modified or deleted."
+                    f"and statistics only. Returns on both sides of "
+                    f"an excluded spike are not chained together. "
+                    f"Raw Rock observations were not modified or deleted. "
+                    + (
+                        f" Risk metrics use {equity_risk['observations']} valid returns."
+                        if equity_risk["status"] == "ok"
+                        else f" Risk metrics withheld: {equity_risk['observations']} valid returns; at least 30 are required."
+                    )
                 )
 
                 # ------------------------------------------------
@@ -1069,7 +977,7 @@ elif page == "Equity Lab":
                         window=21,
                         min_periods=21
                     )
-                    .std()
+                    .std(ddof=1)
                     *
                     np.sqrt(252)
                 )
@@ -1208,29 +1116,21 @@ elif page == "Risk Lab":
             if len(r) < 30:
                 continue
 
-            volatility = (
-                r.std()
-                * np.sqrt(252)
+            stats = calculate_return_risk_statistics(
+                g["Risk_Return"],
+                min_risk_observations=30,
+                annualisation_days=252,
             )
-
-            wealth = (
-                1.0 + r
-            ).cumprod()
-
-            peak = wealth.cummax()
-
-            drawdown = (
-                wealth
-                / peak
-                - 1.0
-            )
+            if stats["status"] != "ok":
+                continue
 
             results.append(
                 {
                     "Security": security,
-                    "Annualised_Volatility": volatility,
-                    "Maximum_Drawdown": drawdown.min(),
-                    "Valid_Risk_Observations": len(r),
+                    "Annualised_Volatility": stats["annualised_volatility"],
+                    "Maximum_Drawdown": stats["maximum_drawdown"],
+                    "Positive_Return_Share": stats["positive_return_share"],
+                    "Valid_Risk_Observations": stats["observations"],
                 }
             )
 
@@ -1394,6 +1294,19 @@ elif page == "Fixed Income":
                 use_container_width=True
             )
 
+            curve_result = calculate_yield_curve_slope(curve)
+            if curve_result["status"] == "ok":
+                st.metric(
+                    "Observed long-short yield-curve slope",
+                    f"{curve_result['slope_percentage_points']:.2f} pp"
+                )
+                st.caption(
+                    f"Computed from {curve_result['short_maturity']} ({curve_result['short_yield']:.2f}%) "
+                    f"to {curve_result['long_maturity']} ({curve_result['long_yield']:.2f}%)."
+                )
+            else:
+                st.info("Yield-curve slope unavailable: " + curve_result.get("reason", "insufficient maturity points"))
+
             st.dataframe(
                 curve[
                     [
@@ -1485,6 +1398,18 @@ elif page == "Fixed Income":
                 use_container_width=True
             )
 
+            tbill_result = calculate_tbill_spread(bills)
+            if tbill_result["status"] == "ok":
+                st.metric(
+                    "Latest common-date 364D minus 91D spread",
+                    f"{tbill_result['spread_percentage_points']:.2f} pp"
+                )
+                st.caption(
+                    f"Both tenor observations are matched on {pd.Timestamp(tbill_result['date']):%d %b %Y}."
+                )
+            else:
+                st.info("Treasury-bill spread unavailable: " + tbill_result.get("reason", "matched-date rates missing"))
+
             st.caption(
                 "Extreme analytical outliers are excluded from "
                 "this chart; the original Rock records remain "
@@ -1538,6 +1463,19 @@ elif page == "Fixed Income":
                 fig,
                 use_container_width=True
             )
+
+            bond_result = calculate_index_performance(bond)
+            if bond_result["status"] == "ok":
+                st.metric(
+                    "Observed bond-index sample return",
+                    f"{bond_result['sample_return'] * 100:.2f}%"
+                )
+                st.caption(
+                    f"Calculated from index levels between {pd.Timestamp(bond_result['first_date']):%d %b %Y} "
+                    f"and {pd.Timestamp(bond_result['last_date']):%d %b %Y}; this is a historical sample return."
+                )
+            else:
+                st.info("Bond-index sample return unavailable: " + bond_result.get("reason", "insufficient dated index levels"))
 
             st.dataframe(
                 bond.sort_values(
@@ -3092,14 +3030,22 @@ elif page == "Cross-Market Research":
                 if len(joined) < 10:
                     continue
 
-                corr = joined[
-                    [
-                        "Macro_Value",
-                        "Market_Return",
-                    ]
-                ].corr().iloc[0, 1]
+                correlation_result = calculate_correlation(
+                    joined["Macro_Value"],
+                    joined["Market_Return"],
+                    min_observations=10,
+                )
 
-                if pd.isna(corr):
+                if correlation_result["status"] != "ok":
+                    reference_rows.append(
+                        {
+                            "Dataset": dataset,
+                            "Reason": (
+                                "Correlation withheld: "
+                                + correlation_result["status"]
+                            ),
+                        }
+                    )
                     continue
 
                 display_name = dataset
@@ -3108,8 +3054,9 @@ elif page == "Cross-Market Research":
                     {
                         "Variable": display_name,
                         "Frequency": frequency,
-                        "Observations": len(joined),
-                        "Correlation": float(corr),
+                        "Observations": correlation_result["observations"],
+                        "Correlation": correlation_result["correlation"],
+                        "P_Value": correlation_result["p_value"],
                     }
                 )
 
@@ -3861,167 +3808,14 @@ elif page == "12-Month Outlook":
                     inflation.iloc[-1]["Value"]
                 )
 
+        # Fixed-income series are derived from dated clean source tables
+        # after the database read. Do not infer missing rates from unrelated
+        # rows or substitute values captured in a previous report.
         tbill_spread = np.nan
-
-        if not obs.empty:
-
-            bills = obs[
-                obs["Dataset"] == "treasury_bills"
-            ].copy()
-
-            if not bills.empty:
-
-                def bill_tenor(text):
-
-                    text = str(text).lower()
-
-                    if (
-                        "91d" in text
-                        or "91 day" in text
-                        or (
-                            "91" in text
-                            and "day" in text
-                        )
-                    ):
-                        return "91D"
-
-                    if (
-                        "364d" in text
-                        or "364 day" in text
-                        or "12 month" in text
-                        or "1 year" in text
-                    ):
-                        return "364D"
-
-                    return None
-
-                bills["Tenor"] = (
-                    bills["Identity"]
-                    .apply(bill_tenor)
-                )
-
-                rates = {}
-
-                for tenor in [
-                    "91D",
-                    "364D"
-                ]:
-
-                    subset = bills[
-                        bills["Tenor"] == tenor
-                    ].sort_values("Date")
-
-                    if not subset.empty:
-                        rates[tenor] = float(
-                            subset.iloc[-1]["Value"]
-                        )
-
-                if (
-                    "91D" in rates
-                    and "364D" in rates
-                ):
-                    tbill_spread = (
-                        rates["364D"]
-                        - rates["91D"]
-                    )
-
         short_yield = np.nan
         long_yield = np.nan
-
-        if not obs.empty:
-
-            curve = obs[
-                obs["Dataset"] == "yield_curve"
-            ].copy()
-
-            if not curve.empty:
-
-                def curve_bucket(text):
-
-                    text = str(text).lower()
-
-                    if (
-                        "91d" in text
-                        or "91 day" in text
-                        or "182d" in text
-                        or "182 day" in text
-                        or "364d" in text
-                        or "364 day" in text
-                    ):
-                        return "short"
-
-                    year_match = re.search(
-                        r"(\d+(?:\.\d+)?)\s*y",
-                        text
-                    )
-
-                    if year_match:
-
-                        years = float(
-                            year_match.group(1)
-                        )
-
-                        if years >= 7:
-                            return "long"
-
-                    if (
-                        "10" in text
-                        or "15" in text
-                        or "20" in text
-                    ):
-                        return "long"
-
-                    return None
-
-                curve["Bucket"] = (
-                    curve["Identity"]
-                    .apply(curve_bucket)
-                )
-
-                for bucket in [
-                    "short",
-                    "long"
-                ]:
-
-                    subset = curve[
-                        curve["Bucket"] == bucket
-                    ].sort_values("Date")
-
-                    if not subset.empty:
-
-                        value = float(
-                            subset.iloc[-1]["Value"]
-                        )
-
-                        if bucket == "short":
-                            short_yield = value
-                        else:
-                            long_yield = value
-
-        curve_slope = (
-            long_yield - short_yield
-            if (
-                pd.notna(short_yield)
-                and pd.notna(long_yield)
-            )
-            else np.nan
-        )
-
+        curve_slope = np.nan
         bond_return = np.nan
-
-        if not obs.empty:
-
-            bond = (
-                obs[
-                    obs["Dataset"] == "bond_index"
-                ]
-                .sort_values("Date")
-            )
-
-            if not bond.empty:
-                bond_return = float(
-                    bond.iloc[-1]["Value"]
-                )
 
         return {
             "historical_return": historical_return,
@@ -4056,41 +3850,63 @@ elif page == "12-Month Outlook":
         calculation_error = str(error)
 
     # ============================================================
-    # VERIFIED FIXED-INCOME BRIDGE
-    # ============================================================
-    # Fill only the missing Outlook fixed-income fields. Existing
-    # calculated values are preserved and the source database is
-    # never modified.
-    # ============================================================
+    # Use the same validated equity market-return proxy as the Market Regime page.
+    outlook_regime = calculate_market_regime(nse, months_required=12)
+    outlook["historical_return"] = outlook_regime.get("historical_return_12m", np.nan)
+    outlook["annualised_vol"] = outlook_regime.get("annualised_monthly_volatility", np.nan)
+    outlook["max_drawdown"] = outlook_regime.get("maximum_drawdown_12m", np.nan)
+    outlook["market_regime_signal"] = classify_market_regime(outlook_regime)
 
-    _outlook_verified_fixed_income = {
-        "tbill_spread": 0.1600,
-        "short_yield": 8.9900,
-        "long_yield": 13.4300,
-        "curve_slope": 4.4400,
-        "bond_return": 0.1253,
-    }
+    # Recalculate fixed-income indicators from dated cleaned source series.
+    # If a source file is absent or malformed, the relevant metric stays unavailable.
+    fixed_income_status = {}
 
-    if isinstance(outlook, dict):
+    bills_data = load_analysis_csv("clean_treasury_bills.csv")
+    if bills_data.empty:
+        bills_data = load_clean_table("rock_treasury_bills_clean")
+    tbill_result = calculate_tbill_spread(bills_data)
+    outlook["tbill_spread"] = (
+        tbill_result["spread_percentage_points"]
+        if tbill_result["status"] == "ok"
+        else np.nan
+    )
+    fixed_income_status["treasury_bill_spread"] = tbill_result["status"]
+    if tbill_result["status"] == "ok":
+        outlook["tbill_spread_date"] = str(tbill_result["date"])
 
-        for _key, _verified_value in (
-            _outlook_verified_fixed_income.items()
-        ):
+    curve_data = load_analysis_csv("clean_yield_curve.csv")
+    curve_result = calculate_yield_curve_slope(curve_data)
+    outlook["short_yield"] = (
+        curve_result["short_yield"]
+        if curve_result["status"] == "ok"
+        else np.nan
+    )
+    outlook["long_yield"] = (
+        curve_result["long_yield"]
+        if curve_result["status"] == "ok"
+        else np.nan
+    )
+    outlook["curve_slope"] = (
+        curve_result["slope_percentage_points"]
+        if curve_result["status"] == "ok"
+        else np.nan
+    )
+    fixed_income_status["yield_curve"] = curve_result["status"]
 
-            _current_value = outlook.get(
-                _key,
-                np.nan
-            )
-
-            try:
-                _missing = pd.isna(
-                    _current_value
-                )
-            except Exception:
-                _missing = True
-
-            if _missing:
-                outlook[_key] = _verified_value
+    bond_data = load_analysis_csv("clean_nse_bond_index.csv")
+    index_result = calculate_index_performance(bond_data)
+    outlook["bond_return"] = (
+        index_result["sample_return"]
+        if index_result["status"] == "ok"
+        else np.nan
+    )
+    outlook["bond_index_latest_value"] = (
+        index_result["latest_index_value"]
+        if index_result["status"] == "ok"
+        else np.nan
+    )
+    fixed_income_status["bond_index"] = index_result["status"]
+    outlook["fixed_income_source_status"] = fixed_income_status
 
     if calculation_error:
 
@@ -4224,16 +4040,12 @@ elif page == "12-Month Outlook":
             lambda x: f"{x:.4f} pp"
         ),
         (
-            "Bond Index - Latest Observed Return",
+            "Bond Index - Observed Sample Return",
             outlook.get(
                 "bond_return",
                 np.nan
             ),
-            lambda x: (
-                f"{x * 100:.2f}%"
-                if abs(x) <= 1
-                else f"{x:.2f}%"
-            )
+            lambda x: f"{x * 100:.2f}%"
         ),
         (
             "Inflation - Latest Value",
@@ -4373,20 +4185,8 @@ elif page == "12-Month Outlook":
         {
             "Metric": "bond_index_latest_observed_return",
             "Observed Value": (
-                (
-                    f'{outlook["bond_return"] * 100:.2f}%'
-                    if abs(
-                        outlook["bond_return"]
-                    ) <= 1
-                    else
-                    f'{outlook["bond_return"]:.2f}%'
-                )
-                if pd.notna(
-                    outlook.get(
-                        "bond_return",
-                        np.nan
-                    )
-                )
+                f'{outlook["bond_return"] * 100:.2f}%'
+                if pd.notna(outlook.get("bond_return", np.nan))
                 else "DATA UNAVAILABLE"
             )
         },
@@ -4473,7 +4273,11 @@ elif page == "12-Month Outlook":
     # ============================================================
 
     st.subheader(
-        "12-Month Scenario Framework"
+        "12-Month Scenario Monitoring Framework"
+    )
+    st.caption(
+        "These are conditional monitoring scenarios, not trained forecasting models, "
+        "probability estimates or guaranteed returns. Missing observations remain unavailable."
     )
 
     inflation = outlook.get(
@@ -4690,38 +4494,29 @@ Interactive Research Platform
     )
 
     st.write(
-        """
-The Rock NSE export contained 190,409 records.
-8,855 exact duplicate records were identified,
-leaving 181,554 unique NSE observations across
-74 securities/series.
-"""
+        f"The currently loaded analytical sample contains {observation_count:,} cleaned NSE observations "
+        f"across {security_count:,} securities/series, dated {first_date:%d %b %Y} to {latest_date:%d %b %Y}. "
+        "Raw source observations are not rewritten by this view."
     )
 
     st.subheader(
         "Clean Analytical Modules"
     )
 
-    module_status = pd.DataFrame({
-        "Module": [
-            "Treasury Bills",
-            "NSE Bond Index",
-            "Forex Reserves",
-            "Inflation"
-        ],
-        "Database Table": [
-            "rock_treasury_bills_clean",
-            "rock_nse_bond_index_clean",
-            "rock_forex_reserves_clean",
-            "rock_inflation_clean"
-        ],
-        "Status": [
-            "READY",
-            "READY",
-            "READY",
-            "READY"
-        ]
-    })
+    clean_tables = [
+        ("Treasury Bills", "rock_treasury_bills_clean"),
+        ("NSE Bond Index", "rock_nse_bond_index_clean"),
+        ("Forex Reserves", "rock_forex_reserves_clean"),
+        ("Inflation", "rock_inflation_clean"),
+    ]
+    module_status = pd.DataFrame([
+        {
+            "Module": label,
+            "Database Table": table,
+            "Status": "READY" if not load_clean_table(table).empty else "MISSING / EMPTY",
+        }
+        for label, table in clean_tables
+    ])
 
     st.dataframe(
         module_status,
@@ -4750,6 +4545,76 @@ data should only occur where Rock Data Plus licensing permits it.
 """
     )
 
+
+elif page == "Model Validation":
+
+    st.header("Model Validation")
+    st.caption(
+        "This page reports the last generated research-engine validation. "
+        "A green dashboard build is not, by itself, evidence that each analytical model passed."
+    )
+
+    validation_path = ROOT / "analysis" / "model_validation.json"
+    outlook_path = ROOT / "analysis" / "outlook_quant_metrics.json"
+
+    if not validation_path.exists():
+        st.warning(
+            "No model-validation report exists yet. Run scripts/build_quant_engine.py "
+            "against the authorised local research database to generate it."
+        )
+    else:
+        try:
+            validation = json.loads(validation_path.read_text(encoding="utf-8"))
+        except Exception as error:
+            validation = {}
+            st.error(f"Could not read the model-validation report: {error}")
+
+        status = validation.get("overall_status", "unknown")
+        st.metric("Quantitative engine status", str(status).replace("_", " ").title())
+
+        display_rows = []
+        for name, result in validation.items():
+            if name in {"generated_at", "overall_status", "anomaly_policy"}:
+                continue
+            if isinstance(result, dict):
+                display_rows.append({
+                    "Model / Gate": name.replace("_", " ").title(),
+                    "Status": result.get("status", "details"),
+                    "Observations / Rows": result.get("observations", result.get("rows", "")),
+                    "Details": result.get("reason", result.get("signal", "")),
+                })
+
+        if display_rows:
+            st.dataframe(pd.DataFrame(display_rows), use_container_width=True, hide_index=True)
+
+        st.caption(f"Last report generated: {validation.get('generated_at', 'not recorded')}")
+        st.write(validation.get("anomaly_policy", ""))
+
+        if status != "passed":
+            st.warning(
+                "The engine has not passed every required gate. Models with insufficient, "
+                "non-finite or incomplete observations remain marked as incomplete."
+            )
+        else:
+            st.success("All configured quantitative-engine release gates passed for this report.")
+
+    st.divider()
+    st.subheader("Outlook summary status")
+    if outlook_path.exists():
+        try:
+            outlook_metrics = json.loads(outlook_path.read_text(encoding="utf-8"))
+            st.metric(
+                "Outlook calculation status",
+                str(outlook_metrics.get("overall_status", "unknown")).replace("_", " ").title()
+            )
+            incomplete = outlook_metrics.get("incomplete_sections", [])
+            st.write("Incomplete sections:", ", ".join(incomplete) if incomplete else "None recorded")
+            scenario = outlook_metrics.get("scenario_framework", {})
+            st.caption(scenario.get("note", "Scenario monitoring outputs are not forecasts."))
+        except Exception as error:
+            st.error(f"Could not read the outlook calculation report: {error}")
+    else:
+        st.info("The outlook summary has not been generated. Run scripts/build_outlook.py after the quantitative engine.")
 
 # ============================================================
 # FOOTER

@@ -61,6 +61,8 @@ data/archive/
 data/pages/
 data/raw/
 data/processed/
+
+# Tracked source exports still require a separate, reviewed history cleanup.
 database/*.db
 database/*.db-*
 .rock_browser/
