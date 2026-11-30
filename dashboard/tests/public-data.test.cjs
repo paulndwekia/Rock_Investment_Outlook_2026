@@ -110,7 +110,7 @@ test("partial public-source failures are disclosed without inventing observation
 
   try {
     const result = await fetchPDMOPublicData();
-    assert.equal(result.overview.status, "ok");
+    assert.equal(result.overview.status, "partial");
     assert.equal(result.overview.dataset_count, 1);
     assert.equal(result.overview.total_observations, 1);
     assert.equal(result.observations.length, 1);
@@ -161,6 +161,29 @@ test("transient PDMO connection failures retry once and report per-source health
     assert.equal(unavailable.every((item) => attempts.get(item.source_url) === 2), true);
     assert.match(result.overview.message, /4 public dataset\(s\) were temporarily unavailable after one retry/);
     assert.equal(result.overview.total_observations, 1);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+
+test("all five public sources available report a complete status", async () => {
+  const originalFetch = global.fetch;
+  global.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      unit: "KES Bn",
+      updated_at: "2026-11-07T11:37:02+00:00",
+      columns: ["Aug-26"],
+      rows: [{ label: "Treasury Bonds", values: [6365.63] }]
+    })
+  });
+
+  try {
+    const result = await fetchPDMOPublicData();
+    assert.equal(result.overview.status, "ok");
+    assert.equal(result.overview.dataset_count, 5);
+    assert.equal(result.overview.source_health.every((source) => source.status === "available"), true);
   } finally {
     global.fetch = originalFetch;
   }
