@@ -25,7 +25,7 @@ export type AvailableSeries = {
   source_updated_at?: string | null;
 };
 export type OverviewResponse = {
-  status: "ok" | "not_configured" | "unavailable";
+  status: "ok" | "partial" | "not_configured" | "unavailable";
   provider?: "PDMO" | "authorised-api";
   generated_at?: string;
   latest_observation?: string | null;
