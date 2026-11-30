@@ -376,6 +376,29 @@ export default function Dashboard() {
                 <p className="mt-2 text-xs leading-5 text-[#858B86]">The platform is ready for authorised Rock Data Plus exports or another approved source feed.</p>
               </div>}
             </div>
+            {data.source_health && <div className="mt-5 border-t border-[#F0EEE8] pt-4">
+              <div className="flex items-center justify-between gap-3">
+                <h4 className="text-[10px] font-semibold uppercase tracking-[.14em] text-[#A08A5D]">Public source health</h4>
+                <span className="text-[10px] text-[#929891]">{data.source_health.filter((source) => source.status === "available").length}/{data.source_health.length} sources available</span>
+              </div>
+              <div className="mt-3 space-y-2">
+                {data.source_health.map((source) => <div key={source.dataset} className="flex items-start justify-between gap-3 rounded-lg bg-[#FAF9F6] px-3 py-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-[#37423F]">{source.dataset.replace(/^PDMO\s+/, "")}</p>
+                    <p className="mt-1 text-[10px] leading-4 text-[#929891]">
+                      {source.status === "available"
+                        ? `${(source.observations ?? 0).toLocaleString("en-KE")} observations · latest ${dateLabel(source.last_observed_at)}`
+                        : source.message ?? "Source unavailable after retry"}
+                    </p>
+                  </div>
+                  <span className={source.status === "available"
+                    ? "shrink-0 rounded-full bg-[#E8F0E8] px-2 py-1 text-[9px] font-semibold text-[#496A50]"
+                    : "shrink-0 rounded-full bg-[#F7E9E3] px-2 py-1 text-[9px] font-semibold text-[#9B563C]"}>
+                    {source.status === "available" ? "Available" : "Unavailable"}
+                  </span>
+                </div>)}
+              </div>
+            </div>}
           </div>
         </section>
 
