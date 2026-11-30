@@ -122,3 +122,67 @@ test("partial public-source failures are disclosed without inventing observation
     global.fetch = originalFetch;
   }
 });
+
+
+test("transient PDMO connection failures retry once and report per-source health", async () => {
+  const originalFetch = global.fetch;
+  const attempts = new Map();
+  global.fetch = async (url) => {
+    const key = String(url);
+    const count = (attempts.get(key) ?? 0) + 1;
+    attempts.set(key, count);
+
+    if (key === domesticSource.url) {
+      if (count === 1) throw new Error("temporary network failure");
+      return {
+        ok: true,
+        json: async () => ({
+          unit: "KES Bn",
+          updated_at: "2026-11-07T11:37:02+00:00",
+          columns: ["Aug-26"],
+          rows: [{ label: "Treasury Bonds", values: [6365.63] }]
+        })
+      };
+    }
+    return { ok: false, status: 503 };
+  };
+
+  try {
+    const result = await fetchPDMOPublicData();
+    const domestic = result.overview.source_health.find((item) => item.dataset === PDMO_DATASETS.domestic);
+    assert.equal(attempts.get(domesticSource.url), 2);
+    assert.equal(domestic.status, "available");
+    assert.equal(domestic.observations, 1);
+    assert.equal(domestic.last_observed_at, "2026-08-31T00:00:00.000Z");
+
+    const unavailable = result.overview.source_health.filter((item) => item.status === "unavailable");
+    assert.equal(unavailable.length, 4);
+    assert.equal(unavailable.every((item) => item.message.includes("HTTP 503")), true);
+    assert.equal(unavailable.every((item) => attempts.get(item.source_url) === 2), true);
+    assert.match(result.overview.message, /4 public dataset\(s\) were temporarily unavailable after one retry/);
+    assert.equal(result.overview.total_observations, 1);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test("non-retryable PDMO client errors are not retried", async () => {
+  const originalFetch = global.fetch;
+  const attempts = new Map();
+  global.fetch = async (url) => {
+    const key = String(url);
+    attempts.set(key, (attempts.get(key) ?? 0) + 1);
+    if (key === domesticSource.url) return { ok: false, status: 404 };
+    return { ok: false, status: 503 };
+  };
+
+  try {
+    const result = await fetchPDMOPublicData();
+    assert.equal(attempts.get(domesticSource.url), 1);
+    const domestic = result.overview.source_health.find((item) => item.dataset === PDMO_DATASETS.domestic);
+    assert.equal(domestic.status, "unavailable");
+    assert.match(domestic.message, /HTTP 404/);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
