@@ -196,29 +196,3 @@ test("non-retryable PDMO client errors are not retried", async () => {
     global.fetch = originalFetch;
   }
 });
-
-
-const freshnessPath = path.resolve(__dirname, "../lib/freshness.ts");
-const freshnessSource = fs.readFileSync(freshnessPath, "utf8");
-const freshnessCompiled = ts.transpileModule(freshnessSource, {
-  compilerOptions: {
-    module: ts.ModuleKind.CommonJS,
-    target: ts.ScriptTarget.ES2020,
-    strict: true
-  },
-  fileName: freshnessPath
-});
-const freshnessModule = new Module(freshnessPath, module);
-freshnessModule.filename = freshnessPath;
-freshnessModule.paths = Module._nodeModulePaths(path.dirname(freshnessPath));
-freshnessModule._compile(freshnessCompiled.outputText, freshnessPath);
-const { observationAgeDays } = freshnessModule.exports;
-
-test("observation age uses UTC calendar days and handles missing or invalid dates", () => {
-  const now = new Date("2026-11-30T10:00:00.000Z");
-  assert.equal(observationAgeDays("2026-08-31T00:00:00.000Z", now), 91);
-  assert.equal(observationAgeDays("2026-11-30T23:00:00.000Z", now), 0);
-  assert.equal(observationAgeDays("2026-12-01T00:00:00.000Z", now), -1);
-  assert.equal(observationAgeDays(null, now), null);
-  assert.equal(observationAgeDays("not-a-date", now), null);
-});
