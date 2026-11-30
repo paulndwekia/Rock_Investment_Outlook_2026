@@ -36,4 +36,15 @@ export type OverviewResponse = {
   market_series?: Observation[];
   source_updated_at?: string | null;
   message?: string;
+  source_health?: PDMOSourceHealth[];
+};
+export type PDMOSourceHealth = {
+  dataset: string;
+  status: "available" | "unavailable";
+  observations?: number;
+  last_observed_at?: string | null;
+  source_updated_at?: string | null;
+  source_url?: string;
+  source_page?: string;
+  message?: string;
 };
