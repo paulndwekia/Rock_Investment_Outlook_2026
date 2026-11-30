@@ -11,6 +11,7 @@ import {
 } from "recharts";
 import type { AvailableSeries, Observation, OverviewResponse } from "@/lib/types";
 import InstallPwaButton from "@/components/install-pwa";
+import { observationAgeDays } from "@/lib/freshness";
 
 const navigation = [
   { label: "Overview", icon: LayoutDashboard },
@@ -210,6 +211,14 @@ export default function Dashboard() {
   }, [availableSeries]);
 
   const latestUpdate = dateLabel(data.latest_observation);
+  const latestAgeDays = observationAgeDays(data.latest_observation);
+  const latestAgeLabel = latestAgeDays === null
+    ? ""
+    : latestAgeDays < 0
+      ? ` · future-dated by ${Math.abs(latestAgeDays)} days`
+      : latestAgeDays === 0
+        ? " · observed today"
+        : ` · ${latestAgeDays} days old`;
   const connected = data.status === "ok";
 
   return <div className="min-h-screen bg-[#F5F4F0]">
@@ -288,7 +297,7 @@ export default function Dashboard() {
             <h2 className="mt-1.5 text-xl font-semibold tracking-tight text-[#1B252D]">Research snapshot</h2>
             <p className="mt-1 text-xs text-[#858B86]">Only verified observations are shown. No placeholder prices or generated returns.</p>
           </div>
-          <div className="flex items-center gap-2 text-[11px] text-[#858B86]"><Clock3 size={13} />Latest observation: {latestUpdate}</div>
+          <div className="flex items-center gap-2 text-[11px] text-[#858B86]"><Clock3 size={13} />Latest observation: {latestUpdate}{latestAgeLabel}</div>
         </section>
 
         <section className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -387,7 +396,7 @@ export default function Dashboard() {
                     <p className="text-xs font-medium text-[#37423F]">{source.dataset.replace(/^PDMO\s+/, "")}</p>
                     <p className="mt-1 text-[10px] leading-4 text-[#929891]">
                       {source.status === "available"
-                        ? `${(source.observations ?? 0).toLocaleString("en-KE")} observations · latest ${dateLabel(source.last_observed_at)}`
+                        ? `${(source.observations ?? 0).toLocaleString("en-KE")} observations · latest ${dateLabel(source.last_observed_at)}${source.source_updated_at ? ` · source file updated ${dateLabel(source.source_updated_at)}` : ""}`
                         : source.message ?? "Source unavailable after retry"}
                     </p>
                   </div>
