@@ -1,21 +1,19 @@
 # Kenya Investment Intelligence
 
-## Current website and project status
+## Current dashboard and data-governance status
 
-The project now has two connected but distinct application layers:
+The Next.js dashboard is available at https://kenya-investment-intelligence.vercel.app. It displays a verified-data waiting state until an authorised feed is configured. No market figures are simulated.
+
+The project has two connected but distinct application layers:
 
 - **Research application:** the original Python/Streamlit environment in `website/`, used for the existing quantitative research workflow.
 - **Public dashboard:** a Next.js application in `dashboard/`, designed as a cleaner web research terminal for equities, fixed income, macro indicators, risk and source provenance.
 
-**Current dashboard:** https://kenya-investment-intelligence.vercel.app
+The current repository visibility must be checked before distributing source material. It has contained Rock Data Plus source exports and derived extracts; access to an export alone does not establish permission to redistribute it. See [SECURITY.md](SECURITY.md) for the repository cleanup and data-handling procedure.
 
-The deployed dashboard build is ready. It intentionally shows an empty data state until an approved data service is configured. It does not publish simulated figures or assume that Rock Data Plus exports may be redistributed.
+The dashboard source is under review in [Pull Request #1](https://github.com/paulndwekia/Rock_Investment_Outlook_2026/pull/1). The deployed site is a snapshot and is not yet wired to deploy automatically from GitHub.
 
-Review [SECURITY.md](SECURITY.md) before distributing repository content. The repository remains public until its owner changes visibility and a history cleanup is completed.
-
-The dashboard source and ingestion-service work are being reviewed in [Pull Request #1](https://github.com/paulndwekia/Rock_Investment_Outlook_2026/pull/1). Automated checks cover the Next.js build and Python importer tests.
-
-> **Data permission warning:** this repository currently contains historical research extracts and exported datasets. The report notes that raw Rock Data Plus records should only be redistributed where the source licence permits it. Repository visibility and Git history must be reviewed before any public redistribution. The new ignore rules do not remove files that were already committed.
+> **Data permission warning:** repository visibility and Git history must be reviewed before any public redistribution. The new ignore rules do not remove files that were already committed, and an accessible export is not proof of redistribution rights.
 
 ---
 
