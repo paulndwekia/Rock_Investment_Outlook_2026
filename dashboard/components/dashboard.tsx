@@ -120,7 +120,13 @@ function StatusPill({ status, provider }: { status: OverviewResponse["status"]; 
   const styles = status === "ok"
     ? "bg-emerald-50 text-emerald-800 border-emerald-200"
     : "bg-amber-50 text-amber-900 border-amber-200";
-  const label = status !== "ok" ? (status === "unavailable" ? "Data source unavailable" : "Awaiting approved data feed") : provider === "PDMO" ? "Official public data connected" : "Authorised data feed connected";
+  const label = status === "partial"
+    ? "Some public sources unavailable"
+    : status === "unavailable"
+      ? "Data source unavailable"
+      : status === "not_configured"
+        ? "Awaiting approved data feed"
+        : provider === "PDMO" ? "Official public data connected" : "Authorised data feed connected";
   return <span className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium ${styles}`}><span className="h-1.5 w-1.5 rounded-full bg-current" />{label}</span>;
 }
 
@@ -219,7 +225,7 @@ export default function Dashboard() {
       : latestAgeDays === 0
         ? " · observed today"
         : ` · ${latestAgeDays} days old`;
-  const connected = data.status === "ok";
+  const connected = data.status === "ok" || data.status === "partial";
 
   return <div className="min-h-screen bg-[#F5F4F0]">
     <aside className={`fixed inset-y-0 left-0 z-40 flex w-[258px] flex-col border-r border-[#E7E3DA] bg-[#FBFAF7] transition-transform duration-200 lg:translate-x-0 ${menuOpen ? "translate-x-0" : "-translate-x-full"}`}>
@@ -411,7 +417,7 @@ export default function Dashboard() {
           </div>
         </section>
 
-        {data.status !== "ok" && <section className="mt-5 rounded-xl border border-[#E8DCC0] bg-[#FBF8F0] p-4 md:p-5">
+        {(data.status === "unavailable" || data.status === "not_configured") && <section className="mt-5 rounded-xl border border-[#E8DCC0] bg-[#FBF8F0] p-4 md:p-5">
           <div className="flex items-start gap-3">
             <div className="rounded-lg bg-[#F0E6CF] p-2 text-[#856C3D]"><Database size={17} /></div>
             <div>
@@ -452,7 +458,7 @@ export default function Dashboard() {
               <div className="rounded-xl border border-[#E8DCC0] bg-[#FBF8F0] p-5">
                 <p className="text-sm font-semibold text-[#4C412C]">A note on the data</p>
                 <p className="mt-2 text-xs leading-6 text-[#746B5B]">{content.note}</p>
-                <p className="mt-3 text-[11px] text-[#887A61]">Current feed status: {connected ? "connected" : "awaiting verified source connection"}.</p>
+                <p className="mt-3 text-[11px] text-[#887A61]">Current feed status: {data.status === "partial" ? "partially connected" : connected ? "connected" : "awaiting verified source connection"}.</p>
               </div>
             </>; })()}
           </section>
