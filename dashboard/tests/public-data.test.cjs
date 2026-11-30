@@ -19,7 +19,7 @@ const loadedModule = new Module(sourcePath, module);
 loadedModule.filename = sourcePath;
 loadedModule.paths = Module._nodeModulePaths(path.dirname(sourcePath));
 loadedModule._compile(compiled.outputText, sourcePath);
-const { normalisePDMODataset, PDMO_DATASETS } = loadedModule.exports;
+const { normalisePDMODataset, PDMO_DATASETS, fetchPDMOPublicData } = loadedModule.exports;
 
 const domesticSource = {
   dataset: PDMO_DATASETS.domestic,
@@ -88,4 +88,37 @@ test("selected series metadata retains source URL, attribution and update time",
   assert.equal(result.series[0].source_page, domesticSource.page);
   assert.equal(result.series[0].source_updated_at, "2026-11-07T11:37:02+00:00");
   assert.match(result.observations[0].source_name, /National Treasury/);
+});
+
+
+test("partial public-source failures are disclosed without inventing observations", async () => {
+  const originalFetch = global.fetch;
+  global.fetch = async (url) => {
+    if (String(url) === domesticSource.url) {
+      return {
+        ok: true,
+        json: async () => ({
+          unit: "KES Bn",
+          updated_at: "2026-11-07T11:37:02+00:00",
+          columns: ["Aug-26"],
+          rows: [{ label: "Treasury Bonds", values: [6365.63] }]
+        })
+      };
+    }
+    throw new Error("upstream timeout");
+  };
+
+  try {
+    const result = await fetchPDMOPublicData();
+    assert.equal(result.overview.status, "ok");
+    assert.equal(result.overview.dataset_count, 1);
+    assert.equal(result.overview.total_observations, 1);
+    assert.equal(result.observations.length, 1);
+    assert.equal(result.observations[0].value, 6365.63);
+    assert.equal(result.observations[0].dataset, PDMO_DATASETS.domestic);
+    assert.match(result.overview.message, /4 public dataset\(s\) were temporarily unavailable/);
+    assert.equal(result.overview.latest_observation, "2026-08-31T00:00:00.000Z");
+  } finally {
+    global.fetch = originalFetch;
+  }
 });
